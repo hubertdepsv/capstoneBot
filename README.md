@@ -45,8 +45,10 @@ python3 load_embeddings.py
 
 Stuff I had to change:
 - remove the RAG context from the chat history
+- logging ended up being pretty useful for prompt engineering
+- more time would have resulted in tests
+- need to modularize the code
 
-Interesting idea:
+Interesting ideas:
 - why not make the RAG a tool? Perhaps it's not always needed? agentic behaviour could be multi tool orchestration or query decomposition
-- add UI
-- chat persistence is really a CRUD app so perhaps not necessary in this context
+- chat persistence (CRUD)

@@ -3,6 +3,10 @@
 
 # Data
 *.json
+*.pdf
+
+# Logs
+*.log
 
 # Python
 __pycache__/
