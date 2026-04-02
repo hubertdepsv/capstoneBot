@@ -56,6 +56,17 @@ tools = [
             },
             "required": ["url"],
         }
+    }, {
+        "type": "function",
+        "name": "retrieve_similar_chunks",
+        "description": "retrieve similar passages from the embedded material",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "User query"}
+            },
+            "required": ["query"],
+        }
     }
 ]
 
@@ -81,8 +92,25 @@ def fetch_page_text(url: str, timeout: int = 10) -> str:
     # truncate just in case
     return soup.get_text(separator=" ", strip=True)[:5000]
 
+
+def retrieve_similar_chunks(query):
+    if not query.strip():
+        return "Please enter a search query."
+
+    results = search_similar_chunks(query, top_k=5)
+
+    # Prepare the results for the LLM
+    results_text = ""
+    for i, result in enumerate(results, 1):
+        results_text += f"{i}. {result['section_title']}: {result['content']}\n"
+
+    logger.debug(f"{len(results)} chunks retrieved: {[r['section_title'] for r in results]}")
+    return results_text
+
+
 function_map = {
-    "fetch_page_text": fetch_page_text
+    "fetch_page_text": fetch_page_text,
+    "retrieve_similar_chunks": retrieve_similar_chunks
 }
 
 # =====================================
@@ -150,19 +178,13 @@ class ChatManager:
         self.history = ChatHistory()
         self.history.add(Message("developer", self.system_prompt))
 
-    def get_response(self, context):
-        augmented_input = self.history.to_list()
-        if context:
-            augmented_input += [{"role": "user", "content": f"Relevant context:\n{context}"}]
-            logger.debug(f"Augmented input with RAG context ({len(context)} chars)")
-        else:
-            logger.debug("No RAG context provided")
-
-        logger.info(f"Sending {len(augmented_input)} messages to {self.model}")
+    def get_response(self):
+        current_input = self.history.to_list()
+        logger.info(f"Sending {len(current_input)} messages to {self.model}")
 
         response = self.client.responses.create(
             model=self.model,
-            input=augmented_input,
+            input=current_input,
             tools=self.tools
         )
         logger.debug(f"Response received: {response.output_text[:100]}...")
@@ -172,10 +194,11 @@ class ChatManager:
         if not user_query.strip():
             return "Please enter a question"
 
-        augmented_prompt = query_format_chunks(user_query)
+        # Add user message to history and tokens count
         self.history.add(Message("user", user_query))
         self.token_manager.add_tokens(self.history.to_list())
 
+        # Summarize if needed
         if self.token_manager.exceeds_limit():
             logger.info(f"Conversation limit reached")
             response = self.client.responses.create(
@@ -193,37 +216,38 @@ class ChatManager:
             self.history.add(Message("assistant", response.output_text))
 
             self.history.add(Message("user", user_query))
-            response = self.get_response(augmented_prompt)
+            response = self.get_response()
         else:
-            response = self.get_response(augmented_prompt)
+            response = self.get_response()
 
+        # Handle tool calls
         function_calls = [item for item in response.output if item.type == "function_call"]
         if function_calls:
-            tool_response = function_calls[0]
-            args = json.loads(tool_response.arguments)
-            result = function_map[tool_response.name](args["url"])
+            for call in function_calls:
+                tool_response = call
+                args = json.loads(tool_response.arguments)
+                result = function_map[tool_response.name](**args)
 
-            message = self.history.to_list()
-            message += [{"role": "user", "content": f"Relevant context:\n{augmented_prompt}"}]
-            message += response.output
-            message.append({
-                "type": "function_call_output",
-                "call_id": tool_response.call_id,
-                "output": json.dumps({"result": result})
-            })
-            logger.info(f"Function call: {tool_response.name}({args})")
-            response = self.client.responses.create(
-                model=self.model,
-                input=message,
-                tools=self.tools
-            )
+                message = self.history.to_list()
+                message += response.output
+                message.append({
+                    "type": "function_call_output",
+                    "call_id": tool_response.call_id,
+                    "output": json.dumps({"result": result})
+                })
+                logger.info(f"Function call: {tool_response.name}({args})")
+                response = self.client.responses.create(
+                    model=self.model,
+                    input=message,
+                    tools=self.tools
+                )
 
+        # Return and save response
         assistant_text = response.output_text
         self.history.add(Message("assistant", assistant_text))
         return assistant_text
 
     def run(self):
-
         print("Welcome to CapstoneBot! Please use 'exit' or 'quit to end a conversation' ")
         while True:
             user_query = input("Q: ")
@@ -238,33 +262,6 @@ class ChatManager:
 
             answer = self.respond(user_query)
             print("A: ", answer)
-
-
-def query_format_chunks(query):
-    if not query.strip():
-        return "Please enter a search query."
-
-    results = search_similar_chunks(query, top_k=5)
-
-    # Prepare the results for the LLM
-    results_text = ""
-    for i, result in enumerate(results, 1):
-        results_text += f"{i}. {result['section_title']}: {result['content']}\n"
-
-    logger.debug(f"{len(results)} chunks retrieved: {[r['section_title'] for r in results]}")
-    # Create prompt for the LLM
-    prompt = f"""
-    A user searched for: "{query}"
-
-    Here are the most relevant chunks from the Launch School Capstone material:
-
-    {results_text}
-
-    Please provide a helpful, conversational response using the additional content you received!
-
-    Keep the response friendly and informative, around 2-3 sentences.
-    """
-    return prompt
 
 # =====================================
 # Gradio UI
